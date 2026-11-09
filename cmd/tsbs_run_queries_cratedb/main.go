@@ -124,6 +124,7 @@ func (p *processor) ProcessQuery(q query.Query, isWarm bool) ([]*query.Stat, err
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 
 	if p.opts.debug {
 		fmt.Println(qry)
@@ -134,20 +135,25 @@ func (p *processor) ProcessQuery(q query.Query, isWarm bool) ([]*query.Stat, err
 		fmt.Printf("\n-----------\n\n")
 	} else if p.opts.printResponse {
 		prettyPrintResponse(rows, tq)
+	} else {
+		// pgx's Query() returns once the request is sent; the server's
+		// execution time is only spent while the rows are read. Drain
+		// them so the measured latency covers the whole query.
+		for rows.Next() {
+		}
 	}
-	// Fetching all the rows to confirm that the query is fully completed.
-	for rows.Next() {
-	}
+	// Close() reads the remaining protocol messages (CommandComplete or
+	// ErrorResponse); errors raised during execution only surface after it.
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, errors.Wrapf(err, "query failed: %s", qry)
 	}
 
 	took := float64(time.Since(start).Nanoseconds()) / 1e6
 	stat := query.GetStat()
 	stat.Init(q.HumanLabelName(), took)
 
-	return []*query.Stat{stat}, err
+	return []*query.Stat{stat}, nil
 }
 
 // prettyPrintResponse prints a Query and its response in JSON format with two
